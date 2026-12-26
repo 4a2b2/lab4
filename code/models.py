@@ -1,0 +1,425 @@
+"""模型实现：
+1) RNN Seq2Seq (GRU Encoder + Decoder)
+2) RNN Seq2Seq + Bahdanau Attention（加分项）
+3) 从零实现的 Transformer Seq2Seq（PE + MHA + FFN + 残差 + LN，加分项）
+
+所有模型统一接口：forward(...) 训练时返回 logits；translate(...) 支持贪心 / beam search 解码。
+"""
+import math
+import random
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+import config as C
+
+DEVICE = C.DEVICE
+
+
+# ============================================================
+#  通用工具
+# ============================================================
+def count_parameters(model: nn.Module) -> int:
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+
+# ============================================================
+#  1. 基础 RNN Seq2Seq (GRU)
+# ============================================================
+class EncoderGRU(nn.Module):
+    def __init__(self, vocab_size, emb_dim, hid_dim, n_layers, dropout):
+        super().__init__()
+        self.embedding = nn.Embedding(vocab_size, emb_dim, padding_idx=C.PAD_IDX)
+        self.rnn = nn.GRU(emb_dim, hid_dim, num_layers=n_layers, batch_first=True,
+                          dropout=dropout if n_layers > 1 else 0.0)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, src, src_lens):
+        emb = self.dropout(self.embedding(src))            # [B, Ls, E]
+        # enforce_sorted=False：允许未按长度排序的 batch（评估需保持原始样本顺序）。
+        # 此时 outputs 与最终 hidden 均已按原始 batch 顺序返回，无需再手动还原。
+        packed = nn.utils.rnn.pack_padded_sequence(
+            emb, src_lens.cpu(), batch_first=True, enforce_sorted=False)
+        outputs, hidden = self.rnn(packed)                 # hidden [n_layers, B, H]
+        outputs, _ = nn.utils.rnn.pad_packed_sequence(outputs, batch_first=True)
+        return outputs, hidden                             # outputs [B, Ls, H]
+
+
+class DecoderGRU(nn.Module):
+    """无 attention：每步仅用上一时刻输出与隐藏状态。"""
+    def __init__(self, vocab_size, emb_dim, hid_dim, n_layers, dropout):
+        super().__init__()
+        self.embedding = nn.Embedding(vocab_size, emb_dim, padding_idx=C.PAD_IDX)
+        self.rnn = nn.GRU(emb_dim, hid_dim, num_layers=n_layers, batch_first=True,
+                          dropout=dropout if n_layers > 1 else 0.0)
+        self.fc_out = nn.Linear(hid_dim, vocab_size)
+        # 权重共享：输出投影与词嵌入共享（emb_dim == hid_dim 时成立），减少参数量
+        self.fc_out.weight = self.embedding.weight
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, input_token, hidden):
+        emb = self.dropout(self.embedding(input_token.unsqueeze(1)))  # [B,1,E]
+        out, hidden = self.rnn(emb, hidden)                            # out [B,1,H]
+        pred = self.fc_out(out.squeeze(1))                             # [B, V]
+        return pred, hidden
+
+
+class Seq2SeqRNN(nn.Module):
+    def __init__(self, src_vocab_size, tgt_vocab_size, attention=False):
+        super().__init__()
+        self.attention = attention
+        self.encoder = EncoderGRU(src_vocab_size, C.RNN_EMB_DIM, C.RNN_HID_DIM,
+                                  C.RNN_LAYERS, C.DROPOUT)
+        if attention:
+            self.decoder = AttentionDecoderGRU(
+                tgt_vocab_size, C.RNN_EMB_DIM, C.RNN_HID_DIM, C.RNN_LAYERS, C.DROPOUT)
+        else:
+            self.decoder = DecoderGRU(
+                tgt_vocab_size, C.RNN_EMB_DIM, C.RNN_HID_DIM, C.RNN_LAYERS, C.DROPOUT)
+        self.tgt_vocab_size = tgt_vocab_size
+
+    def forward(self, src, src_lens, tgt, teacher_forcing_ratio=1.0):
+        B, tgt_len = tgt.shape
+        outputs = torch.zeros(B, tgt_len - 1, self.tgt_vocab_size, device=DEVICE)
+        enc_out, hidden = self.encoder(src, src_lens)
+        input_token = tgt[:, 0]                                    # <sos>
+        for t in range(1, tgt_len):
+            if self.attention:
+                pred, hidden, _ = self.decoder(input_token, hidden, enc_out, src)
+            else:
+                pred, hidden = self.decoder(input_token, hidden)
+            outputs[:, t - 1] = pred
+            input_token = tgt[:, t] if random.random() < teacher_forcing_ratio else pred.argmax(1)
+        return outputs
+
+    @torch.no_grad()
+    def translate(self, src, src_lens, max_len=50, beam_size=1, length_penalty=0.6):
+        if beam_size and beam_size > 1:
+            return self._beam_translate(src, src_lens, max_len, beam_size, length_penalty)
+        B = src.size(0)
+        enc_out, hidden = self.encoder(src, src_lens)
+        input_token = torch.full((B,), C.SOS_IDX, device=DEVICE, dtype=torch.long)
+        generated = []
+        for _ in range(max_len):
+            if self.attention:
+                pred, hidden, _ = self.decoder(input_token, hidden, enc_out, src)
+            else:
+                pred, hidden = self.decoder(input_token, hidden)
+            next_tok = pred.argmax(1)
+            generated.append(next_tok)
+            input_token = next_tok
+        return torch.stack(generated, dim=1)           # [B, max_len]
+
+    @torch.no_grad()
+    def _beam_translate(self, src, src_lens, max_len, beam_size, length_penalty):
+        """批处理 beam search（RNN / RNN+Attention 共用）。
+
+        返回 [B, T] 的目标 token 张量（含 <eos> 或 <pad>），可直接交给 Vocab.decode。
+        """
+        B = src.size(0)
+        K = beam_size
+        V = self.tgt_vocab_size
+        enc_out, hidden = self.encoder(src, src_lens)
+        n_layers, _, H = hidden.shape
+        enc_b = enc_out.repeat_interleave(K, dim=0)     # [B*K, Ls, H]
+        src_b = src.repeat_interleave(K, dim=0)         # [B*K, Ls]
+        hidden = hidden.unsqueeze(2).expand(n_layers, B, K, H) \
+                         .reshape(n_layers, B * K, H).contiguous()
+
+        scores = torch.full((B, K), -1e9, device=DEVICE)
+        scores[:, 0] = 0.0                              # 初始仅第 0 条 beam 有效
+        seqs = torch.full((B, K, 1), C.SOS_IDX, dtype=torch.long, device=DEVICE)
+        finished = torch.zeros((B, K), dtype=torch.bool, device=DEVICE)
+
+        for _ in range(max_len):
+            last = seqs[:, :, -1].reshape(B * K)
+            if self.attention:
+                pred, hidden, _ = self.decoder(last, hidden, enc_b, src_b)
+            else:
+                pred, hidden = self.decoder(last, hidden)
+            logp = F.log_softmax(pred, dim=-1).view(B, K, V)
+            # 已结束的 beam 冻结：只允许以 0 概率续接 EOS，分数不再变化
+            eos_only = torch.full_like(logp, -1e9)
+            eos_only[:, :, C.EOS_IDX] = 0.0
+            logp = torch.where(finished.unsqueeze(-1), eos_only, logp)
+
+            top_scores, top_idx = (scores.unsqueeze(-1) + logp) \
+                .view(B, K * V).topk(K, dim=-1)
+            parent = top_idx // V
+            tok = top_idx % V
+            t = seqs.size(2)
+            parent_seq = seqs.gather(1, parent.unsqueeze(-1).expand(B, K, t))
+            seqs = torch.cat([parent_seq, tok.unsqueeze(-1)], dim=-1)
+            finished = finished.gather(1, parent) | (tok == C.EOS_IDX)
+            scores = top_scores
+            hidden = hidden.view(n_layers, B, K, H).gather(
+                2, parent.unsqueeze(0).unsqueeze(-1).expand(n_layers, B, K, H)
+            ).reshape(n_layers, B * K, H).contiguous()
+            if finished.all():
+                break
+
+        return self._select_best(seqs, scores, finished, length_penalty)
+
+    @staticmethod
+    def _select_best(seqs, scores, finished, length_penalty):
+        """按长度惩罚归一化分数选每条样本的最佳 beam，并截断到首个 EOS/PAD。"""
+        B, K, _ = seqs.shape
+        tokens = seqs[:, :, 1:]                          # 去掉 SOS，[B,K,T]
+        T = tokens.size(2)
+        ar = torch.arange(T, device=DEVICE)
+        is_eos = tokens == C.EOS_IDX
+        has_eos = is_eos.any(dim=-1)
+        first_idx = is_eos.float().argmax(dim=-1)        # 无 EOS 时为 0
+        lengths = torch.where(has_eos, first_idx + 1,
+                              torch.full_like(first_idx, T)).float()
+        lp = ((5.0 + lengths) / 6.0) ** length_penalty
+        norm = scores / lp
+        best = norm.argmax(dim=-1)                       # [B]
+        rows = torch.arange(B, device=DEVICE)
+        best_tok = tokens[rows, best]
+        best_has = has_eos[rows, best]
+        best_first = first_idx[rows, best]
+        valid = (~best_has.unsqueeze(-1)) | (ar.unsqueeze(0) <= best_first.unsqueeze(-1))
+        return torch.where(valid, best_tok, torch.full_like(best_tok, C.PAD_IDX))
+
+
+# ============================================================
+#  2. RNN + Bahdanau Attention
+# ============================================================
+class BahdanauAttention(nn.Module):
+    def __init__(self, hid_dim):
+        super().__init__()
+        self.attn = nn.Linear(hid_dim * 2, hid_dim)
+        self.v = nn.Linear(hid_dim, 1, bias=False)
+
+    def forward(self, hidden, enc_out, src):
+        mask = (src != C.PAD_IDX).float()                # [B, Ls]
+        h = hidden[-1].unsqueeze(1).expand(-1, enc_out.size(1), -1)  # [B, Ls, H]
+        energy = torch.tanh(self.attn(torch.cat([h, enc_out], dim=2)))  # [B, Ls, H]
+        score = self.v(energy).squeeze(2)                # [B, Ls]
+        score = score.masked_fill(mask == 0, -1e10)
+        weights = F.softmax(score, dim=1)                # [B, Ls]
+        context = torch.bmm(weights.unsqueeze(1), enc_out).squeeze(1)  # [B, H]
+        return context, weights
+
+
+class AttentionDecoderGRU(nn.Module):
+    """输入 = concat(上一词向量, 上下文向量)；预测 = concat(RNN输出, 上下文, 词向量)。"""
+    def __init__(self, vocab_size, emb_dim, hid_dim, n_layers, dropout):
+        super().__init__()
+        self.embedding = nn.Embedding(vocab_size, emb_dim, padding_idx=C.PAD_IDX)
+        self.attention = BahdanauAttention(hid_dim)
+        self.rnn = nn.GRU(emb_dim + hid_dim, hid_dim, num_layers=n_layers,
+                          batch_first=True, dropout=dropout if n_layers > 1 else 0.0)
+        self.fc_out = nn.Linear(hid_dim * 2 + emb_dim, vocab_size)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, input_token, hidden, enc_out, src):
+        emb = self.dropout(self.embedding(input_token.unsqueeze(1)))  # [B,1,E]
+        context, weights = self.attention(hidden, enc_out, src)       # [B,H], [B,Ls]
+        rnn_input = torch.cat([emb, context.unsqueeze(1)], dim=2)     # [B,1,E+H]
+        out, hidden = self.rnn(rnn_input, hidden)                     # [B,1,H]
+        pred = self.fc_out(torch.cat([out.squeeze(1), context, emb.squeeze(1)], dim=1))
+        return pred, hidden, weights
+
+
+# ============================================================
+#  3. 从零实现 Transformer Seq2Seq
+# ============================================================
+class PositionalEncoding(nn.Module):
+    def __init__(self, d_model, max_len=512, dropout=0.1):
+        super().__init__()
+        pe = torch.zeros(max_len, d_model)
+        pos = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
+        div = torch.exp(torch.arange(0, d_model, 2, dtype=torch.float) *
+                        (-math.log(10000.0) / d_model))
+        pe[:, 0::2] = torch.sin(pos * div)
+        pe[:, 1::2] = torch.cos(pos * div)
+        self.register_buffer("pe", pe.unsqueeze(0))          # [1, max_len, d]
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x):
+        return self.dropout(x + self.pe[:, :x.size(1)])
+
+
+class MultiHeadAttention(nn.Module):
+    """手写多头注意力：Q/K/V 投影 -> 缩放点积 -> 拼接 -> 输出投影。"""
+    def __init__(self, d_model, nhead):
+        super().__init__()
+        assert d_model % nhead == 0
+        self.d_model = d_model
+        self.nhead = nhead
+        self.dk = d_model // nhead
+        self.Wq = nn.Linear(d_model, d_model)
+        self.Wk = nn.Linear(d_model, d_model)
+        self.Wv = nn.Linear(d_model, d_model)
+        self.Wo = nn.Linear(d_model, d_model)
+
+    def forward(self, query, key, value, mask=None):
+        B = query.size(0)
+        q = self.Wq(query).view(B, -1, self.nhead, self.dk).transpose(1, 2)
+        k = self.Wk(key).view(B, -1, self.nhead, self.dk).transpose(1, 2)
+        v = self.Wv(value).view(B, -1, self.nhead, self.dk).transpose(1, 2)
+        scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.dk)  # [B,h,Lq,Lk]
+        if mask is not None:
+            scores = scores.masked_fill(mask == 0, -1e10)
+        attn = F.softmax(scores, dim=-1)
+        out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(B, -1, self.d_model)
+        return self.Wo(out), attn
+
+
+class FeedForward(nn.Module):
+    def __init__(self, d_model, ffn_dim, dropout=0.1):
+        super().__init__()
+        self.fc1 = nn.Linear(d_model, ffn_dim)
+        self.fc2 = nn.Linear(ffn_dim, d_model)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x):
+        return self.fc2(self.dropout(F.gelu(self.fc1(x))))
+
+
+class TransformerEncoderLayer(nn.Module):
+    def __init__(self, d_model, nhead, ffn_dim, dropout):
+        super().__init__()
+        self.self_attn = MultiHeadAttention(d_model, nhead)
+        self.ffn = FeedForward(d_model, ffn_dim, dropout)
+        self.ln1 = nn.LayerNorm(d_model)
+        self.ln2 = nn.LayerNorm(d_model)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x, src_mask):
+        attn_out, _ = self.self_attn(x, x, x, src_mask)
+        x = self.ln1(x + self.dropout(attn_out))     # 残差 + LN（post-norm）
+        ffn_out = self.ffn(x)
+        x = self.ln2(x + self.dropout(ffn_out))
+        return x
+
+
+class TransformerDecoderLayer(nn.Module):
+    def __init__(self, d_model, nhead, ffn_dim, dropout):
+        super().__init__()
+        self.self_attn = MultiHeadAttention(d_model, nhead)
+        self.cross_attn = MultiHeadAttention(d_model, nhead)
+        self.ffn = FeedForward(d_model, ffn_dim, dropout)
+        self.ln1 = nn.LayerNorm(d_model)
+        self.ln2 = nn.LayerNorm(d_model)
+        self.ln3 = nn.LayerNorm(d_model)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x, memory, tgt_mask, memory_mask):
+        self_out, _ = self.self_attn(x, x, x, tgt_mask)
+        x = self.ln1(x + self.dropout(self_out))
+        cross_out, cross_attn = self.cross_attn(x, memory, memory, memory_mask)
+        x = self.ln2(x + self.dropout(cross_out))
+        x = self.ln3(x + self.dropout(self.ffn(x)))
+        return x, cross_attn
+
+
+class TransformerSeq2Seq(nn.Module):
+    def __init__(self, src_vocab_size, tgt_vocab_size):
+        super().__init__()
+        self.d_model = C.TFM_D_MODEL
+        self.src_embed = nn.Embedding(src_vocab_size, C.TFM_D_MODEL, padding_idx=C.PAD_IDX)
+        self.tgt_embed = nn.Embedding(tgt_vocab_size, C.TFM_D_MODEL, padding_idx=C.PAD_IDX)
+        self.pe = PositionalEncoding(C.TFM_D_MODEL, dropout=C.DROPOUT)
+        self.encoders = nn.ModuleList([
+            TransformerEncoderLayer(C.TFM_D_MODEL, C.TFM_NHEAD, C.TFM_FFN_DIM, C.DROPOUT)
+            for _ in range(C.TFM_ENC_LAYERS)])
+        self.decoders = nn.ModuleList([
+            TransformerDecoderLayer(C.TFM_D_MODEL, C.TFM_NHEAD, C.TFM_FFN_DIM, C.DROPOUT)
+            for _ in range(C.TFM_DEC_LAYERS)])
+        self.fc_out = nn.Linear(C.TFM_D_MODEL, tgt_vocab_size)
+        # 权重共享（target embedding 与输出投影），减少参数量、稳定训练
+        self.fc_out.weight = self.tgt_embed.weight
+
+    def _build_masks(self, src, tgt):
+        B, Ls = src.shape
+        Lt = tgt.shape[1]
+        # key padding mask: [B,1,1,L]
+        src_pad = (src != C.PAD_IDX).view(B, 1, 1, Ls)
+        tgt_pad = (tgt != C.PAD_IDX).view(B, 1, 1, Lt)
+        # 因果 mask: [1,1,Lt,Lt]，下三角为 1
+        causal = torch.tril(torch.ones(Lt, Lt, device=DEVICE)).view(1, 1, Lt, Lt)
+        tgt_mask = causal * tgt_pad
+        memory_mask = src_pad
+        return src_pad, tgt_mask, memory_mask
+
+    def encode(self, src):
+        x = self.pe(self.src_embed(src) * math.sqrt(self.d_model))
+        src_mask = (src != C.PAD_IDX).view(src.size(0), 1, 1, -1)
+        for layer in self.encoders:
+            x = layer(x, src_mask)
+        return x, src_mask
+
+    def forward(self, src, tgt):
+        memory, memory_mask = self.encode(src)
+        x = self.pe(self.tgt_embed(tgt) * math.sqrt(self.d_model))
+        _, tgt_mask, _ = self._build_masks(src, tgt)
+        for layer in self.decoders:
+            x, _ = layer(x, memory, tgt_mask, memory_mask)
+        return self.fc_out(x)
+
+    @torch.no_grad()
+    def translate(self, src, src_lens=None, max_len=50, beam_size=1, length_penalty=0.6):
+        if beam_size and beam_size > 1:
+            return self._beam_translate(src, max_len, beam_size, length_penalty)
+        B = src.size(0)
+        memory, memory_mask = self.encode(src)
+        ys = torch.full((B, 1), C.SOS_IDX, device=DEVICE, dtype=torch.long)
+        for _ in range(max_len):
+            x = self.pe(self.tgt_embed(ys) * math.sqrt(self.d_model))
+            _, tgt_mask, _ = self._build_masks(src, ys)
+            h = x
+            for layer in self.decoders:
+                h, _ = layer(h, memory, tgt_mask, memory_mask)
+            logits = self.fc_out(h[:, -1, :])        # [B, V]
+            next_tok = logits.argmax(1, keepdim=True)
+            ys = torch.cat([ys, next_tok], dim=1)
+        return ys[:, 1:]                                # 去掉起始 <sos>
+
+    @torch.no_grad()
+    def _beam_translate(self, src, max_len, beam_size, length_penalty):
+        """Transformer 批处理 beam search。返回 [B, T] 目标 token 张量。"""
+        B = src.size(0)
+        K = beam_size
+        V = self.fc_out.out_features
+        memory, memory_mask = self.encode(src)
+        memory_b = memory.repeat_interleave(K, dim=0)          # [B*K, Ls, d]
+        mask_b = memory_mask.repeat_interleave(K, dim=0)       # [B*K, 1, 1, Ls]
+
+        scores = torch.full((B, K), -1e9, device=DEVICE)
+        scores[:, 0] = 0.0
+        ys = torch.full((B, K, 1), C.SOS_IDX, dtype=torch.long, device=DEVICE)
+        finished = torch.zeros((B, K), dtype=torch.bool, device=DEVICE)
+
+        for _ in range(max_len):
+            ys_flat = ys.reshape(B * K, -1)
+            Lt = ys_flat.size(1)
+            x = self.pe(self.tgt_embed(ys_flat) * math.sqrt(self.d_model))
+            tgt_pad = (ys_flat != C.PAD_IDX).view(B * K, 1, 1, Lt)
+            causal = torch.tril(torch.ones(Lt, Lt, device=DEVICE)).view(1, 1, Lt, Lt)
+            tgt_mask = causal * tgt_pad
+            h = x
+            for layer in self.decoders:
+                h, _ = layer(h, memory_b, tgt_mask, mask_b)
+            logp = F.log_softmax(self.fc_out(h[:, -1, :]), dim=-1).view(B, K, V)
+            eos_only = torch.full_like(logp, -1e9)
+            eos_only[:, :, C.EOS_IDX] = 0.0
+            logp = torch.where(finished.unsqueeze(-1), eos_only, logp)
+
+            top_scores, top_idx = (scores.unsqueeze(-1) + logp) \
+                .view(B, K * V).topk(K, dim=-1)
+            parent = top_idx // V
+            tok = top_idx % V
+            t = ys.size(2)
+            parent_ys = ys.gather(1, parent.unsqueeze(-1).expand(B, K, t))
+            ys = torch.cat([parent_ys, tok.unsqueeze(-1)], dim=-1)
+            finished = finished.gather(1, parent) | (tok == C.EOS_IDX)
+            scores = top_scores
+            if finished.all():
+                break
+
+        return Seq2SeqRNN._select_best(ys, scores, finished, length_penalty)

@@ -1,0 +1,15 @@
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 数据集缓存与训练产物（体积过大，不在仓库中提交）
+code/checkpoints/
+code/results/
+*.log
+
+# Word 临时文件 / 系统与工具缓存
+~$*
+.screenshots/
+.DS_Store
+Thumbs.db

@@ -3,9 +3,10 @@ __pycache__/
 *.pyc
 *.pyo
 
-# 数据集缓存与训练产物（体积过大，不在仓库中提交）
+# 数据集缓存、模型文件与日志（体积过大，不在仓库中提交）
+# 小型实验结果 JSON（test_metrics/decoding_grid/kv_cache_verification 等）会随仓库提交，便于核对报告数据
 code/checkpoints/
-code/results/
+code/results/data_cache.pkl
 *.log
 
 # Word 临时文件 / 系统与工具缓存

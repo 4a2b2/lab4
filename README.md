@@ -4,28 +4,33 @@
 
 > GitHub 仓库：https://github.com/4a2b2/lab4
 
+本仓库在基础实验之上完成了两个改进闭环：① 为 Transformer 增量/beam 解码实现 KV cache 并验证逐 token 输出完全一致与加速；② 统一三模型 checkpoint/解码协议，并完成 beam 宽度 × 长度惩罚网格与 BERTScore 对照实验。
+
 ## 目录结构
 
 ```
 .
-├── code/                  # 源代码（提交时包含）
-│   ├── config.py          # 超参数、路径、随机种子
-│   ├── tokenizer.py       # 轻量正则分词器 + 词表
-│   ├── data.py            # 数据下载/预处理/词表/DataLoader
-│   ├── models.py          # 三种模型实现
-│   ├── train.py           # 训练循环（损失、验证 BLEU、梯度范数、计时）
-│   ├── evaluate.py        # beam search 解码 + BLEU/ROUGE-L/BERTScore
-│   ├── main.py            # 训练入口
-│   ├── test_all.py        # 测试集统一评估
-│   └── make_figures.py    # 生成可视化图表
-├── figures/               # 生成的图表（report 引用）
-├── report.pdf             # 实验报告（≤8 页，最终提交版）
-├── 实验报告_新版.docx      # 实验报告可编辑源文件
+├── code/                      # 源代码（提交时包含）
+│   ├── config.py              # 超参数、路径、随机种子
+│   ├── tokenizer.py           # 轻量正则分词器 + 词表
+│   ├── data.py                # 数据下载/预处理/词表/DataLoader
+│   ├── models.py              # 三种模型实现（Transformer 含 KV cache）
+│   ├── train.py               # 训练循环（损失、验证 BLEU、梯度范数、计时）
+│   ├── evaluate.py            # beam search 解码 + BLEU/ROUGE-L/BERTScore
+│   ├── main.py                # 训练入口
+│   ├── test_all.py            # 统一协议测试集评估（默认 avg(best,last) + beam K=5, α=0.6）
+│   ├── verify_kv_cache.py     # KV cache 正确性与解码加速验证（全测试集逐句比对）
+│   ├── run_grid.py            # 三模型贪心基线 + Transformer beam/α 解码网格
+│   ├── make_figures.py        # 基础图表 + 训练总览/KV cache/解码网格图
+│   └── build_report.py        # 按模板重建 实验报告_新版.docx
+├── figures/                   # 生成的图表（report 引用）
+├── report.pdf                 # 实验报告（按模板，≤5 页）
+├── 实验报告_新版.docx          # 实验报告可编辑源文件
 ├── requirements.txt
 └── README.md
 ```
 
-训练产物 `code/checkpoints/` 与 `code/results/` 不随提交上传（数据集与模型文件不上传）。
+`code/checkpoints/`、`code/results/data_cache.pkl` 与日志不随仓库提交；小型结果 JSON（`test_metrics.json`、`test_protocol.json`、`decoding_grid.json`、`kv_cache_verification.json`、`predictions.json`、`*_meta.json`、`*_log.json`）已纳入版本管理，便于核对报告中的数值。
 
 ## 环境
 
@@ -56,12 +61,25 @@ $env:HF_ENDPOINT = "https://hf-mirror.com"
 python main.py --all
 # 也可单独训练：python main.py --model rnn | attn | transformer
 
-# 2. 在测试集上统一评估，生成 results/test_metrics.json 与 results/predictions.json
-python test_all.py
+# 2. 统一协议测试集评估：三模型统一 avg(best,last) 权重、beam K=5、长度惩罚 0.6
+#    生成 results/test_metrics.json、test_protocol.json、predictions.json
+python test_all.py --ckpt avg --beam 5 --length-penalty 0.6
 
-# 3. 生成可视化图表（损失曲线、验证 BLEU、梯度范数、训练耗时、注意力热力图）
+# 3. KV cache 正确性与加速验证（测试集 1000 句逐句比对贪心与 beam）
+python verify_kv_cache.py
+
+# 4. 统一贪心基线 + Transformer beam K∈{1,3,5,8} × α∈{0,0.6,1.0} 网格
+#    BERTScore 默认对贪心、默认 (5,0.6)、BLEU-4 最优配置计算；默认配置可复用 test_all 结果
+python run_grid.py --bertscore selected
+
+# 5. 生成图表（含训练总览、KV cache 加速图、beam 网格图）
 python make_figures.py
+
+# 6. 按模板重建报告 docx（用 Word 打开后另存为 report.pdf）
+python build_report.py
 ```
+
+> 上述脚本中 BERTScore（`microsoft/deberta-large-mnli`，CPU）耗时较长：`test_all.py` 评估 3 个模型约 10~18 分钟（受 CPU 负载影响），`run_grid.py` 已复用默认配置结果，只对贪心和最优配置补算。
 
 ## 关键配置（见 `code/config.py`）
 
@@ -72,13 +90,40 @@ python make_figures.py
 | 特殊符号 | `<pad>` `<unk>` `<sos>` `<eos>`，max_len=48 |
 | 优化器 | Adam(lr=1e-3, weight_decay=1e-4)，梯度裁剪 max_norm=1.0 |
 | 学习率调度 | ReduceLROnPlateau(factor=0.5, patience=2) |
-| 模型规模 | RNN: E=H=128, 1层 ≈2.0M；Transformer: d=128,h=4,ffn=256, 2+2层 ≈2.4M |
-| 解码策略 | beam search（NUM_BEAMS=5，长度惩罚 α=0.6；设为 1 退回贪心解码） |
-| checkpoint | 每模型保存 best/last，并额外保存最后 3 个 epoch 平均权重 `*_swa.pt`，测试优先加载 |
-| 评估指标 | BLEU-1/2/4 (sacrebleu)、ROUGE-L、BERTScore (microsoft/deberta-large-mnli) |
+| 模型规模 | RNN: E=H=128, 1层 1.96M；Attention: 5.06M；Transformer: d=128,h=4,ffn=256, 2+2层 2.43M |
+| 统一评估 checkpoint | `avg(best,last)`：三模型一致（RNN 与 `rnn_swa.pt` 数值完全一致，Attention/Transformer 的 best 与 last 文件相同） |
+| 解码策略 | Transformer 默认启用 KV cache；beam search（NUM_BEAMS=5，长度惩罚 α=0.6；设为 1 退回贪心） |
+| 评估指标 | BLEU-1/2/4 (sacrebleu)、ROUGE-L (rouge_score)、BERTScore (microsoft/deberta-large-mnli，默认参数，Average F1) |
 | 随机种子 | 42（保证可复现） |
+
+## 改进实验与结果
+
+### 1. 统一协议后的三模型测试集结果（avg(best,last) + Beam K=5, α=0.6）
+
+| 模型 | BLEU-1 | BLEU-2 | BLEU-4 | ROUGE-L | BERTScore F1 |
+|---|---|---|---|---|---|
+| RNN | 49.31 | 34.22 | 18.34 | 49.96 | 68.00 |
+| RNN+Attention | 56.34 | 43.06 | 27.25 | 59.45 | 72.85 |
+| Transformer | 62.28 | 48.80 | 31.98 | 61.97 | 75.55 |
+
+### 2. Transformer KV cache（`verify_kv_cache.py`，完整测试集 1,000 句，CPU）
+
+| 解码方式 | 未缓存 (s) | KV cache (s) | 加速比 | 逐句输出一致 |
+|---|---|---|---|---|
+| 贪心 K=1 | 27.23 | 9.79 | 2.78× | 1000/1000 |
+| Beam K=5, α=0.6 | 56.33 | 24.04 | 2.34× | 1000/1000 |
+
+实现要点（`code/models.py`）：`MultiHeadAttention` 支持 `past_kv/use_cache`；解码器每层缓存自注意力与交叉注意力 K/V；`PositionalEncoding` 按绝对位置 `offset` 注入；beam 每步按 `parent` 用 `_reorder_cache` 同步重排缓存；`translate(..., use_cache=True/False)` 两条路径在贪心与 beam 下逐句完全一致。
+
+### 3. 解码网格（`run_grid.py`，Transformer，测试集 1,000 句）
+
+- 统一权重下的贪心基线：RNN 16.66 / Attention 24.45 / Transformer 29.05（BLEU-4）。
+- 默认 Beam K=5, α=0.6：Transformer 31.98 / 61.97（BLEU-4 / ROUGE-L）。
+- 网格（K∈{1,3,5,8}，α∈{0,0.6,1.0}）中：BLEU-4 最优为 **K=8, α=0.6（32.25，ROUGE-L 62.03，BERTScore 75.60）**；ROUGE-L 最优为 **K=8, α=1.0（62.15）**。BERTScore 仅对贪心（74.59）、默认 (5,0.6)（75.55）与 BLEU-4 最优配置计算，其余配置只算 BLEU/ROUGE。相对默认 (5,0.6) 增益有限（+0.27 BLEU-4、+0.05 BERTScore），而解码耗时由约 21s 增至约 35s，因此默认 (5,0.6) 综合性价比最高。
+- K=5 时 α 由 0 增至 1.0：BLEU-4 32.09→31.79，ROUGE-L 61.83→62.05，说明长度惩罚对不同指标方向不同。
 
 ## 说明
 
 - 词表与预处理数据缓存在 `code/results/data_cache.pkl`，二次运行无需重新下载。
 - BERTScore 首次运行会下载 `microsoft/deberta-large-mnli` 权重（约 1.5GB），请确保网络可用（或配置上述镜像）。
+- 报告 PDF 请保持与 `实验报告_新版.docx` 同步；重建报告后需用 Word 重新导出 `report.pdf`（模板版式，≤5 页）。

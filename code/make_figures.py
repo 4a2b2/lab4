@@ -133,12 +133,107 @@ def fig_attention_heatmap():
     plt.savefig(os.path.join(OUT, "attention_heatmap.png"), dpi=150); plt.close()
 
 
+def fig_kv_speedup():
+    """KV cache 验证结果的耗时对比图。"""
+    path = os.path.join(C.RESULT_DIR, "kv_cache_verification.json")
+    if not os.path.exists(path):
+        print("[fig] 缺少 kv_cache_verification.json，跳过 KV 加速图")
+        return
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    cases = data["cases"]
+    keys = [("greedy", "贪心解码"), ("beam5", "Beam K=5, α=0.6")]
+    labels, unc, cac, sp = [], [], [], []
+    for key, label in keys:
+        if key in cases:
+            c = cases[key]
+            labels.append(label); unc.append(c["uncached_sec"])
+            cac.append(c["cached_sec"]); sp.append(c["speedup"])
+    x = np.arange(len(labels)); w = 0.35
+    plt.figure(figsize=(6.6, 4.0))
+    plt.bar(x - w / 2, unc, w, label="未缓存（每步重算前缀）", color="#94a3b8")
+    plt.bar(x + w / 2, cac, w, label="KV cache 增量解码", color="#f59e0b")
+    for i in range(len(x)):
+        plt.text(x[i] - w / 2, unc[i] + max(unc) * 0.01, f"{unc[i]:.1f}s",
+                 ha="center", fontsize=8)
+        plt.text(x[i] + w / 2, cac[i] + max(unc) * 0.01,
+                 f"{cac[i]:.1f}s\n×{sp[i]:.2f}", ha="center", fontsize=8)
+    plt.xticks(x, labels)
+    plt.ylabel("测试集 1000 句解码耗时 (秒)")
+    plt.title("Transformer KV cache 加速对比（输出逐 token 完全一致）")
+    plt.legend(fontsize=8); plt.grid(axis="y", alpha=0.3); plt.tight_layout()
+    plt.savefig(os.path.join(OUT, "kv_cache_speedup.png"), dpi=150); plt.close()
+
+
+def fig_beam_grid():
+    """Transformer beam 宽度 × 长度惩罚网格的 BLEU-4 / ROUGE-L 曲线。"""
+    path = os.path.join(C.RESULT_DIR, "decoding_grid.json")
+    if not os.path.exists(path):
+        print("[fig] 缺少 decoding_grid.json，跳过解码网格图")
+        return
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    rows = data["transformer_beam_grid"]
+    greedy = next((r for r in rows if r["beam"] == 1), None)
+    fig, axes = plt.subplots(1, 2, figsize=(9.2, 3.7))
+    alphas = sorted(set(r["alpha"] for r in rows if r["beam"] > 1))
+    for alpha in alphas:
+        sel = sorted([r for r in rows if r["beam"] > 1 and r["alpha"] == alpha],
+                     key=lambda r: r["beam"])
+        xs = [r["beam"] for r in sel]
+        axes[0].plot(xs, [r["bleu4"] for r in sel], "-o", label=f"α={alpha}")
+        axes[1].plot(xs, [r["rouge_l"] for r in sel], "-o", label=f"α={alpha}")
+    if greedy is not None:
+        axes[0].scatter([1], [greedy["bleu4"]], marker="*", s=90, color="#ef4444",
+                        label="贪心 (K=1)", zorder=5)
+        axes[1].scatter([1], [greedy["rouge_l"]], marker="*", s=90, color="#ef4444",
+                        label="贪心 (K=1)", zorder=5)
+    axes[0].set_title("Transformer beam 网格：BLEU-4")
+    axes[1].set_title("Transformer beam 网格：ROUGE-L")
+    for ax in axes:
+        ax.set_xlabel("beam 宽度 K"); ax.set_xticks(sorted(set(r["beam"] for r in rows)))
+        ax.grid(alpha=0.3); ax.legend(fontsize=8)
+    axes[0].set_ylabel("BLEU-4"); axes[1].set_ylabel("ROUGE-L")
+    plt.tight_layout()
+    plt.savefig(os.path.join(OUT, "decoding_grid.png"), dpi=150); plt.close()
+
+
+def fig_training_overview():
+    """报告用紧凑双联图：左损失曲线，右验证 BLEU-4 曲线（减少报告页数）。"""
+    fig, axes = plt.subplots(1, 2, figsize=(10.5, 3.7))
+    ax = axes[0]
+    for name in ("rnn", "attn", "transformer"):
+        log = load(name)
+        ep = [r["epoch"] for r in log]
+        ax.plot(ep, [r["train_loss"] for r in log], "--", color=COLORS[name],
+                alpha=0.75, label=f"{LABELS[name]} 训练")
+        ax.plot(ep, [r["val_loss"] for r in log], "-", color=COLORS[name],
+                label=f"{LABELS[name]} 验证")
+    ax.set_xlabel("Epoch"); ax.set_ylabel("Loss"); ax.set_title("训练 / 验证损失")
+    ax.grid(alpha=0.3); ax.legend(fontsize=6.2)
+    ax = axes[1]
+    for name in ("rnn", "attn", "transformer"):
+        log = load(name)
+        xs = [r["epoch"] for r in log if "val_bleu4" in r]
+        ys = [r["val_bleu4"] for r in log if "val_bleu4" in r]
+        ax.plot(xs, ys, "-o", color=COLORS[name], label=LABELS[name])
+    ax.set_xlabel("Epoch"); ax.set_ylabel("验证集 BLEU-4")
+    ax.set_title("验证集 BLEU-4 收敛"); ax.grid(alpha=0.3); ax.legend(fontsize=7)
+    plt.tight_layout()
+    plt.savefig(os.path.join(OUT, "training_overview.png"), dpi=170); plt.close()
+
+
 def main():
     fig_loss(); fig_val_bleu(); fig_grad_norm(); fig_train_time()
     try:
-        fig_attention_heatmap()
+        fig_training_overview()
     except Exception as e:
-        print(f"[fig] 注意力热力图跳过: {e}")
+        print(f"[fig] 训练总览图跳过: {e}")
+    for fn in (fig_attention_heatmap, fig_kv_speedup, fig_beam_grid):
+        try:
+            fn()
+        except Exception as e:
+            print(f"[fig] {fn.__name__} 跳过: {e}")
     print(f"[fig] 图表已保存到 {OUT}")
 
 

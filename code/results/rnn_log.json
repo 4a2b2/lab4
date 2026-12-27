@@ -1,0 +1,121 @@
+[
+  {
+    "epoch": 1,
+    "train_loss": 6.233,
+    "val_loss": 4.8891,
+    "grad_norm": 1.6808,
+    "tf_ratio": 1.0,
+    "epoch_time": 146.88,
+    "lr": 0.001
+  },
+  {
+    "epoch": 2,
+    "train_loss": 4.82,
+    "val_loss": 4.4456,
+    "grad_norm": 1.2492,
+    "tf_ratio": 0.96,
+    "val_bleu4": 8.1543,
+    "best": true,
+    "epoch_time": 150.59,
+    "lr": 0.001
+  },
+  {
+    "epoch": 3,
+    "train_loss": 4.4966,
+    "val_loss": 4.1758,
+    "grad_norm": 0.9972,
+    "tf_ratio": 0.92,
+    "epoch_time": 144.81,
+    "lr": 0.001
+  },
+  {
+    "epoch": 4,
+    "train_loss": 4.2848,
+    "val_loss": 3.9697,
+    "grad_norm": 0.8255,
+    "tf_ratio": 0.88,
+    "val_bleu4": 11.219,
+    "best": true,
+    "epoch_time": 133.22,
+    "lr": 0.001
+  },
+  {
+    "epoch": 5,
+    "train_loss": 4.1468,
+    "val_loss": 3.8345,
+    "grad_norm": 0.7291,
+    "tf_ratio": 0.84,
+    "epoch_time": 131.94,
+    "lr": 0.001
+  },
+  {
+    "epoch": 6,
+    "train_loss": 4.0529,
+    "val_loss": 3.7391,
+    "grad_norm": 0.6902,
+    "tf_ratio": 0.8,
+    "val_bleu4": 12.7887,
+    "best": true,
+    "epoch_time": 132.64,
+    "lr": 0.001
+  },
+  {
+    "epoch": 7,
+    "train_loss": 3.9766,
+    "val_loss": 3.657,
+    "grad_norm": 0.6558,
+    "tf_ratio": 0.76,
+    "epoch_time": 125.78,
+    "lr": 0.001
+  },
+  {
+    "epoch": 8,
+    "train_loss": 3.939,
+    "val_loss": 3.6207,
+    "grad_norm": 0.6275,
+    "tf_ratio": 0.72,
+    "val_bleu4": 12.9206,
+    "best": true,
+    "epoch_time": 127.67,
+    "lr": 0.001
+  },
+  {
+    "epoch": 9,
+    "train_loss": 3.9003,
+    "val_loss": 3.5852,
+    "grad_norm": 0.6261,
+    "tf_ratio": 0.68,
+    "epoch_time": 125.85,
+    "lr": 0.001
+  },
+  {
+    "epoch": 10,
+    "train_loss": 3.886,
+    "val_loss": 3.5657,
+    "grad_norm": 0.6207,
+    "tf_ratio": 0.64,
+    "val_bleu4": 15.9734,
+    "best": true,
+    "epoch_time": 127.97,
+    "lr": 0.001
+  },
+  {
+    "epoch": 11,
+    "train_loss": 3.8884,
+    "val_loss": 3.5507,
+    "grad_norm": 0.6177,
+    "tf_ratio": 0.6,
+    "epoch_time": 126.17,
+    "lr": 0.001
+  },
+  {
+    "epoch": 12,
+    "train_loss": 3.8751,
+    "val_loss": 3.5338,
+    "grad_norm": 0.617,
+    "tf_ratio": 0.56,
+    "val_bleu4": 15.2553,
+    "epoch_time": 131.13,
+    "lr": 0.001
+  }
+]

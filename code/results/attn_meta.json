@@ -1,0 +1,13 @@
+{
+  "name": "attn",
+  "params": 5058467,
+  "epochs": 10,
+  "batch_size": 64,
+  "lr": 0.001,
+  "label_smoothing": 0.1,
+  "tf_min": 0.5,
+  "tf_decay": 0.04,
+  "total_train_time_sec": 5426.55,
+  "best_val_bleu4": 23.6723,
+  "device": "cpu"
+}

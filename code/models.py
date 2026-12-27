@@ -240,8 +240,9 @@ class PositionalEncoding(nn.Module):
         self.register_buffer("pe", pe.unsqueeze(0))          # [1, max_len, d]
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, x):
-        return self.dropout(x + self.pe[:, :x.size(1)])
+    def forward(self, x, offset=0):
+        # offset 用于 KV cache 增量解码：当前位置从 offset 开始取位置编码
+        return self.dropout(x + self.pe[:, offset:offset + x.size(1)])
 
 
 class MultiHeadAttention(nn.Module):
@@ -257,17 +258,43 @@ class MultiHeadAttention(nn.Module):
         self.Wv = nn.Linear(d_model, d_model)
         self.Wo = nn.Linear(d_model, d_model)
 
-    def forward(self, query, key, value, mask=None):
+    def _project_q(self, query):
         B = query.size(0)
-        q = self.Wq(query).view(B, -1, self.nhead, self.dk).transpose(1, 2)
+        return self.Wq(query).view(B, -1, self.nhead, self.dk).transpose(1, 2)
+
+    def _project_kv(self, key, value):
+        B = key.size(0)
         k = self.Wk(key).view(B, -1, self.nhead, self.dk).transpose(1, 2)
         v = self.Wv(value).view(B, -1, self.nhead, self.dk).transpose(1, 2)
+        return k, v
+
+    def _attend(self, query, k, v, mask=None):
+        B = query.size(0)
+        q = self._project_q(query)
         scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.dk)  # [B,h,Lq,Lk]
         if mask is not None:
             scores = scores.masked_fill(mask == 0, -1e10)
         attn = F.softmax(scores, dim=-1)
         out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(B, -1, self.d_model)
         return self.Wo(out), attn
+
+    def forward(self, query, key, value, mask=None, past_kv=None, use_cache=False):
+        """标准训练/并行前向；use_cache=True 时额外返回当前 (k, v) 缓存。
+
+        past_kv 非空表示增量解码：key/value 只包含当前新 token，拼接在旧缓存之后。
+        """
+        k, v = self._project_kv(key, value)
+        if past_kv is not None:
+            k = torch.cat([past_kv[0], k], dim=2)
+            v = torch.cat([past_kv[1], v], dim=2)
+        out, attn = self._attend(query, k, v, mask)
+        if use_cache:
+            return out, attn, (k, v)
+        return out, attn
+
+    def forward_with_kv(self, query, kv, mask=None):
+        """增量解码：复用已缓存的 K/V，只投影并计算当前 query。"""
+        return self._attend(query, kv[0], kv[1], mask)
 
 
 class FeedForward(nn.Module):
@@ -317,6 +344,26 @@ class TransformerDecoderLayer(nn.Module):
         x = self.ln3(x + self.dropout(self.ffn(x)))
         return x, cross_attn
 
+    def forward_step(self, x, memory, self_mask, memory_mask,
+                     past_self_kv=None, past_cross_kv=None):
+        """KV cache 增量解码的单步前向（x 只含当前位置 token，形状 [N,1,d]）。
+
+        返回 (更新后的 x, 新 self-attn KV, cross-attn KV)。
+        """
+        self_out, _, self_kv = self.self_attn(
+            x, x, x, self_mask, past_kv=past_self_kv, use_cache=True)
+        x = self.ln1(x + self.dropout(self_out))
+        if past_cross_kv is None:
+            # 第一步从编码器 memory 计算 cross-attn 的 K/V 并缓存，后续步骤复用
+            cross_out, _, cross_kv = self.cross_attn(
+                x, memory, memory, memory_mask, use_cache=True)
+        else:
+            cross_out, _ = self.cross_attn.forward_with_kv(x, past_cross_kv, memory_mask)
+            cross_kv = past_cross_kv
+        x = self.ln2(x + self.dropout(cross_out))
+        x = self.ln3(x + self.dropout(self.ffn(x)))
+        return x, self_kv, cross_kv
+
 
 class TransformerSeq2Seq(nn.Module):
     def __init__(self, src_vocab_size, tgt_vocab_size):
@@ -362,10 +409,52 @@ class TransformerSeq2Seq(nn.Module):
             x, _ = layer(x, memory, tgt_mask, memory_mask)
         return self.fc_out(x)
 
+    def _decode_step(self, tokens, pos, memory, memory_mask, history_mask, cache=None):
+        """增量解码一步：只处理当前位置 token，并返回更新后的逐层 KV cache。
+
+        tokens: [N] 当前输入 token；pos: 当前绝对位置（用于位置编码）；
+        history_mask: [N,1,1,pos+1] 对历史 token 的 padding mask；
+        cache: 每层 ((self_k,self_v), (cross_k,cross_v))，首次为 None。
+        """
+        x = self.pe(self.tgt_embed(tokens).unsqueeze(1) * math.sqrt(self.d_model),
+                    offset=pos)
+        new_cache = []
+        for i, layer in enumerate(self.decoders):
+            past_self, past_cross = cache[i] if cache is not None else (None, None)
+            x, self_kv, cross_kv = layer.forward_step(
+                x, memory, history_mask, memory_mask,
+                past_self_kv=past_self, past_cross_kv=past_cross)
+            new_cache.append((self_kv, cross_kv))
+        return self.fc_out(x[:, 0, :]), new_cache
+
+    @staticmethod
+    def _reorder_cache(cache, parent, B, K):
+        """beam 重排后同步重排 KV cache：parent 为 [B,K] 的父 beam 下标。"""
+        if cache is None:
+            return None
+        new_cache = []
+        for self_kv, cross_kv in cache:
+            def gather(t):
+                nhead, L, dk = t.size(1), t.size(2), t.size(3)
+                t = t.view(B, K, nhead, L, dk)
+                idx = parent.view(B, K, 1, 1, 1).expand(B, K, nhead, L, dk)
+                return t.gather(1, idx).reshape(B * K, nhead, L, dk)
+            new_cache.append(((gather(self_kv[0]), gather(self_kv[1])),
+                              (gather(cross_kv[0]), gather(cross_kv[1]))))
+        return new_cache
+
     @torch.no_grad()
-    def translate(self, src, src_lens=None, max_len=50, beam_size=1, length_penalty=0.6):
+    def translate(self, src, src_lens=None, max_len=50, beam_size=1, length_penalty=0.6,
+                  use_cache=True):
         if beam_size and beam_size > 1:
-            return self._beam_translate(src, max_len, beam_size, length_penalty)
+            return self._beam_translate(src, max_len, beam_size, length_penalty,
+                                        use_cache=use_cache)
+        if use_cache:
+            return self._greedy_translate_cached(src, max_len)
+        return self._greedy_translate_uncached(src, max_len)
+
+    @torch.no_grad()
+    def _greedy_translate_uncached(self, src, max_len):
         B = src.size(0)
         memory, memory_mask = self.encode(src)
         ys = torch.full((B, 1), C.SOS_IDX, device=DEVICE, dtype=torch.long)
@@ -381,8 +470,31 @@ class TransformerSeq2Seq(nn.Module):
         return ys[:, 1:]                                # 去掉起始 <sos>
 
     @torch.no_grad()
-    def _beam_translate(self, src, max_len, beam_size, length_penalty):
+    def _greedy_translate_cached(self, src, max_len):
+        """KV cache 贪心解码：每步只前向当前 token，与未缓存版本输出一致。"""
+        B = src.size(0)
+        memory, memory_mask = self.encode(src)
+        ys = torch.full((B, 1), C.SOS_IDX, device=DEVICE, dtype=torch.long)
+        tokens = torch.full((B,), C.SOS_IDX, device=DEVICE, dtype=torch.long)
+        cache = None
+        for pos in range(max_len):
+            history_mask = (ys != C.PAD_IDX).view(B, 1, 1, -1)
+            logits, cache = self._decode_step(tokens, pos, memory, memory_mask,
+                                              history_mask, cache)
+            next_tok = logits.argmax(1)
+            ys = torch.cat([ys, next_tok.unsqueeze(1)], dim=1)
+            tokens = next_tok
+        return ys[:, 1:]                                # 去掉起始 <sos>
+
+    @torch.no_grad()
+    def _beam_translate(self, src, max_len, beam_size, length_penalty, use_cache=True):
         """Transformer 批处理 beam search。返回 [B, T] 目标 token 张量。"""
+        if use_cache:
+            return self._beam_translate_cached(src, max_len, beam_size, length_penalty)
+        return self._beam_translate_uncached(src, max_len, beam_size, length_penalty)
+
+    @torch.no_grad()
+    def _beam_translate_uncached(self, src, max_len, beam_size, length_penalty):
         B = src.size(0)
         K = beam_size
         V = self.fc_out.out_features
@@ -421,5 +533,48 @@ class TransformerSeq2Seq(nn.Module):
             scores = top_scores
             if finished.all():
                 break
+
+        return Seq2SeqRNN._select_best(ys, scores, finished, length_penalty)
+
+    @torch.no_grad()
+    def _beam_translate_cached(self, src, max_len, beam_size, length_penalty):
+        """KV cache beam search：逐步扩展而非每步重算整段前缀。"""
+        B = src.size(0)
+        K = beam_size
+        N = B * K
+        V = self.fc_out.out_features
+        memory, memory_mask = self.encode(src)
+        memory_b = memory.repeat_interleave(K, dim=0)          # [B*K, Ls, d]
+        mask_b = memory_mask.repeat_interleave(K, dim=0)       # [B*K, 1, 1, Ls]
+
+        scores = torch.full((B, K), -1e9, device=DEVICE)
+        scores[:, 0] = 0.0
+        ys = torch.full((B, K, 1), C.SOS_IDX, dtype=torch.long, device=DEVICE)
+        finished = torch.zeros((B, K), dtype=torch.bool, device=DEVICE)
+        cur = torch.full((N,), C.SOS_IDX, dtype=torch.long, device=DEVICE)
+        cache = None
+
+        for pos in range(max_len):
+            history_mask = (ys.reshape(N, -1) != C.PAD_IDX).view(N, 1, 1, -1)
+            logits, cache = self._decode_step(cur, pos, memory_b, mask_b,
+                                              history_mask, cache)
+            logp = F.log_softmax(logits, dim=-1).view(B, K, V)
+            eos_only = torch.full_like(logp, -1e9)
+            eos_only[:, :, C.EOS_IDX] = 0.0
+            logp = torch.where(finished.unsqueeze(-1), eos_only, logp)
+
+            top_scores, top_idx = (scores.unsqueeze(-1) + logp) \
+                .view(B, K * V).topk(K, dim=-1)
+            parent = top_idx // V
+            tok = top_idx % V
+            t = ys.size(2)
+            parent_ys = ys.gather(1, parent.unsqueeze(-1).expand(B, K, t))
+            ys = torch.cat([parent_ys, tok.unsqueeze(-1)], dim=-1)
+            finished = finished.gather(1, parent) | (tok == C.EOS_IDX)
+            scores = top_scores
+            if finished.all():
+                break
+            cache = self._reorder_cache(cache, parent, B, K)
+            cur = tok.reshape(N)
 
         return Seq2SeqRNN._select_best(ys, scores, finished, length_penalty)

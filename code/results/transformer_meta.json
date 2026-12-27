@@ -1,0 +1,13 @@
+{
+  "name": "transformer",
+  "params": 2428963,
+  "epochs": 15,
+  "batch_size": 64,
+  "lr": 0.001,
+  "label_smoothing": 0.1,
+  "tf_min": 0.5,
+  "tf_decay": 0.04,
+  "total_train_time_sec": 8808.72,
+  "best_val_bleu4": 30.3141,
+  "device": "cpu"
+}

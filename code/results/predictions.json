@@ -1,0 +1,50 @@
+[
+  {
+    "index": 0,
+    "source": "A man in an orange hat starring at something.",
+    "reference": "Ein Mann mit einem orangefarbenen Hut, der etwas anstarrt.",
+    "rnn": "ein mann mit einem orangefarbenen hut betrachtet etwas etwas.",
+    "attn": "ein mann mit einem orangefarbenen hut schaut etwas etwas.",
+    "transformer": "ein mann mit einem orangefarbenen hut starrt etwas an."
+  },
+  {
+    "index": 1,
+    "source": "A Boston Terrier is running on lush green grass in front of a white fence.",
+    "reference": "Ein Boston Terrier läuft über saftig-grünes Gras vor einem weißen Zaun.",
+    "rnn": "ein <unk> läuft auf einem feld mit einem weißen gras.",
+    "attn": "ein <unk> - spieler läuft auf einem grünen gras vor einem weißen zaun.",
+    "transformer": "ein <unk> steht vor einem grünen zaun auf einer grünen wiese."
+  },
+  {
+    "index": 2,
+    "source": "A girl in karate uniform breaking a stick with a front kick.",
+    "reference": "Ein Mädchen in einem Karateanzug bricht ein Brett mit einem Tritt.",
+    "rnn": "ein mädchen in einem kleidung spielt mit einem <unk> vor.",
+    "attn": "ein mädchen in <unk> <unk> einen stock mit einem stock.",
+    "transformer": "ein mädchen in uniform macht einen stock mit einem <unk>."
+  },
+  {
+    "index": 3,
+    "source": "Five people wearing winter jackets and helmets stand in the snow, with snowmobiles in the background.",
+    "reference": "Fünf Leute in Winterjacken und mit Helmen stehen im Schnee mit Schneemobilen im Hintergrund.",
+    "rnn": "fünf personen mit <unk> stehen im und und im hintergrund stehen im hintergrund.",
+    "attn": "fünf personen mit schutzhelmen und helmen stehen im schnee, im hintergrund.",
+    "transformer": "fünf personen in winterkleidung und mit helmen stehen im schnee und im hintergrund."
+  },
+  {
+    "index": 4,
+    "source": "People are fixing the roof of a house.",
+    "reference": "Leute Reparieren das Dach eines Hauses.",
+    "rnn": "leute fahren auf einem <unk>.",
+    "attn": "leute machen ein dach eines hauses.",
+    "transformer": "menschen reparieren das dach eines hauses."
+  },
+  {
+    "index": 5,
+    "source": "A man in light colored clothing photographs a group of men wearing dark suits and hats standing around a woman dressed in a strapless gown.",
+    "reference": "Ein hell gekleideter Mann fotografiert eine Gruppe von Männern in dunklen Anzügen und mit Hüten, die um eine Frau in einem trägerlosen Kleid herum stehen.",
+    "rnn": "ein mann in schwarz gekleideter mann steht in einer <unk>, während eine frau in einem kleidung steht mit einer <unk>.",
+    "attn": "ein mann in <unk> kleidung steht mit einer gruppe von männern männern in einem <unk> und eine frau in einer <unk>.",
+    "transformer": "ein mann in <unk> kleidung, die eine gruppe von männern trägt, steht, steht und eine gruppe von männern in anzügen trägt, steht um eine frau in <unk>."
+  }
+]

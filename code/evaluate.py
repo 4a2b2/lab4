@@ -84,11 +84,15 @@ def compute_bertscore(hyps, refs):
     return round(float(F1.mean().item()) * 100, 4)
 
 
-def evaluate_all(model, loader, tgt_vocab, refs):
-    hyps = decode_dataset(model, loader, tgt_vocab)
+def evaluate_all(model, loader, tgt_vocab, refs, beam_size=None, length_penalty=None,
+                 with_bertscore=True):
+    """统一评估入口；beam_size/length_penalty 可显式指定以支持解码对比实验。"""
+    hyps = decode_dataset(model, loader, tgt_vocab, beam_size=beam_size,
+                          length_penalty=length_penalty)
     metrics = {}
     metrics.update(compute_bleu(hyps, refs))
     metrics["rouge_l"] = compute_rouge_l(hyps, refs)
-    metrics["bertscore_f1"] = compute_bertscore(hyps, refs)
+    if with_bertscore:
+        metrics["bertscore_f1"] = compute_bertscore(hyps, refs)
     metrics["n_samples"] = len(hyps)
     return metrics, hyps

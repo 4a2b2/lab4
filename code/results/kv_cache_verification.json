@@ -1,0 +1,32 @@
+{
+  "model": "transformer",
+  "checkpoint_policy": "avg(best,last)",
+  "weight_label": "avg(transformer_best.pt, transformer_last.pt)",
+  "device": "cpu",
+  "torch_version": "2.15.0+cpu",
+  "torch_threads": 12,
+  "max_len": 48,
+  "n_sentences": 1000,
+  "cases": {
+    "greedy": {
+      "beam": 1,
+      "alpha": 0.6,
+      "n_sentences": 1000,
+      "mismatched_sentences": 0,
+      "identical": true,
+      "uncached_sec": 27.226,
+      "cached_sec": 9.792,
+      "speedup": 2.781
+    },
+    "beam5": {
+      "beam": 5,
+      "alpha": 0.6,
+      "n_sentences": 1000,
+      "mismatched_sentences": 0,
+      "identical": true,
+      "uncached_sec": 56.334,
+      "cached_sec": 24.036,
+      "speedup": 2.344
+    }
+  }
+}

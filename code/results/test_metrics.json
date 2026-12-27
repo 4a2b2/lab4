@@ -1,0 +1,26 @@
+{
+  "rnn": {
+    "bleu1": 49.3118,
+    "bleu2": 34.2244,
+    "bleu4": 18.3413,
+    "rouge_l": 49.9612,
+    "bertscore_f1": 68.0002,
+    "n_samples": 1000
+  },
+  "attn": {
+    "bleu1": 56.3403,
+    "bleu2": 43.0572,
+    "bleu4": 27.248,
+    "rouge_l": 59.4542,
+    "bertscore_f1": 72.8465,
+    "n_samples": 1000
+  },
+  "transformer": {
+    "bleu1": 62.2801,
+    "bleu2": 48.8045,
+    "bleu4": 31.9848,
+    "rouge_l": 61.9665,
+    "bertscore_f1": 75.5503,
+    "n_samples": 1000
+  }
+}

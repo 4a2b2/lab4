@@ -15,6 +15,20 @@ import config as C
 from tokenizer import tokenize, Vocab
 
 CACHE = os.path.join(C.RESULT_DIR, "data_cache.pkl")
+CACHE_VERSION = 1
+
+
+def _cache_meta():
+    """缓存对应的数据/分词配置指纹，配置变化时自动失效。"""
+    return {
+        "cache_version": CACHE_VERSION,
+        "dataset": C.DATASET_NAME,
+        "src_lang": C.SRC_LANG,
+        "tgt_lang": C.TGT_LANG,
+        "min_freq": C.MIN_FREQ,
+        "max_len": C.MAX_LEN,
+        "specials": list(C.SPECIALS),
+    }
 
 
 def _tokenize_split(dataset, max_len):
@@ -28,10 +42,21 @@ def _tokenize_split(dataset, max_len):
 
 def prepare_data(force_rebuild: bool = False):
     """加载并预处理数据，返回 (train_loader, valid_loader, test_loader, src_vocab, tgt_vocab)。"""
+    meta = _cache_meta()
     if os.path.exists(CACHE) and not force_rebuild:
-        with open(CACHE, "rb") as f:
-            data = pickle.load(f)
-        return _make_loaders(*data)
+        try:
+            with open(CACHE, "rb") as f:
+                cached = pickle.load(f)
+        except Exception:
+            cached = None
+        if isinstance(cached, dict) and cached.get("meta") == meta:
+            return _make_loaders(*cached["data"])
+        if isinstance(cached, tuple) and len(cached) == 5:
+            # 旧版缓存没有配置指纹，无法确认其是否与当前 MIN_FREQ/MAX_LEN 等一致，
+            # 为避免静默复用过期数据，统一重新构建。
+            print("[data] 检测到旧版无指纹缓存，将按当前配置重新构建 ...")
+        elif cached is not None:
+            print("[data] 数据缓存与当前配置不匹配或已损坏，将重新构建 ...")
 
     print("[data] 下载/加载 Multi30k ...")
     raw = load_dataset(C.DATASET_NAME)
@@ -56,7 +81,7 @@ def prepare_data(force_rebuild: bool = False):
     test = to_ids(test_src, test_tgt)
 
     with open(CACHE, "wb") as f:
-        pickle.dump((train, valid, test, src_vocab, tgt_vocab), f)
+        pickle.dump({"meta": meta, "data": (train, valid, test, src_vocab, tgt_vocab)}, f)
     print(f"[data] 词表 src={len(src_vocab)} tgt={len(tgt_vocab)}，已缓存到 {CACHE}")
     return _make_loaders(train, valid, test, src_vocab, tgt_vocab)
 

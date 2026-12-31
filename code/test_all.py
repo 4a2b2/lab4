@@ -43,6 +43,13 @@ def load_state(name, policy="avg"):
         return (average_state_dicts([best, last]),
                 f"avg({os.path.basename(p_best)}, {os.path.basename(p_last)})")
     state, path = _load_state(name, policy)
+    if state is None and policy == "swa":
+        # 兼容旧产物：缺少 *_swa.pt 时回退到统一的 avg(best,last)
+        best, p_best = _load_state(name, "best")
+        last, p_last = _load_state(name, "last")
+        if best is not None and last is not None:
+            return (average_state_dicts([best, last]),
+                    f"avg({os.path.basename(p_best)}, {os.path.basename(p_last)}) [swa fallback]")
     if state is None:
         raise FileNotFoundError(path)
     return state, os.path.basename(path)
@@ -87,29 +94,93 @@ def main():
         all_hyps[name] = hyps
         print(f"  {metrics}")
 
-    with open(os.path.join(C.RESULT_DIR, "test_metrics.json"), "w", encoding="utf-8") as f:
-        json.dump(all_metrics, f, ensure_ascii=False, indent=2)
     protocol = {
         "checkpoint_policy": args.ckpt,
         "beam": args.beam,
         "length_penalty": args.length_penalty,
         "bertscore": not args.no_bertscore,
-        "models": args.models,
+        "models": list(args.models),
         "n_samples": len(refs),
     }
-    with open(os.path.join(C.RESULT_DIR, "test_protocol.json"), "w", encoding="utf-8") as f:
-        json.dump(protocol, f, ensure_ascii=False, indent=2)
 
-    # 输出示例：取前 6 条，便于报告展示
-    examples = []
-    for i in range(6):
-        item = {"index": i, "source": src_refs[i], "reference": refs[i]}
-        for name in NAMES:
-            item[name] = all_hyps[name][i] if name in all_hyps else ""
-        examples.append(item)
-    with open(os.path.join(C.RESULT_DIR, "predictions.json"), "w", encoding="utf-8") as f:
+    def _same_protocol(proto):
+        return (proto is not None
+                and proto.get("checkpoint_policy") == protocol["checkpoint_policy"]
+                and proto.get("beam") == protocol["beam"]
+                and abs(proto.get("length_penalty", -1) - protocol["length_penalty"]) < 1e-9
+                and bool(proto.get("bertscore")) == protocol["bertscore"]
+                and proto.get("n_samples") == protocol["n_samples"])
+
+    metrics_path = os.path.join(C.RESULT_DIR, "test_metrics.json")
+    proto_path = os.path.join(C.RESULT_DIR, "test_protocol.json")
+    pred_path = os.path.join(C.RESULT_DIR, "predictions.json")
+    existing_metrics, existing_proto, existing_preds = None, None, None
+    if os.path.exists(metrics_path) and os.path.exists(proto_path):
+        try:
+            with open(metrics_path, encoding="utf-8") as f:
+                existing_metrics = json.load(f)
+            with open(proto_path, encoding="utf-8") as f:
+                existing_proto = json.load(f)
+        except Exception:
+            existing_metrics, existing_proto = None, None
+    same_protocol = _same_protocol(existing_proto)
+
+    is_default = (args.ckpt == "avg" and args.beam == C.NUM_BEAMS
+                  and abs(args.length_penalty - C.BEAM_LENGTH_PENALTY) < 1e-9
+                  and not args.no_bertscore)
+    full_run = set(args.models) == set(NAMES)
+    merge = is_default and same_protocol and not full_run
+    canonical = is_default and (full_run or same_protocol)
+
+    if canonical:
+        out_metrics, out_proto, out_pred = metrics_path, proto_path, pred_path
+        merged_metrics = dict(existing_metrics) if merge else {}
+        merged_metrics.update(all_metrics)
+        if os.path.exists(pred_path):
+            try:
+                with open(pred_path, encoding="utf-8") as f:
+                    existing_preds = json.load(f)
+            except Exception:
+                existing_preds = None
+        old_map = {}
+        if merge and isinstance(existing_preds, list):
+            old_map = {item.get("index"): item for item in existing_preds if isinstance(item, dict)}
+        examples = []
+        for i in range(6):
+            item = {"index": i, "source": src_refs[i], "reference": refs[i]}
+            for name in NAMES:
+                if name in all_hyps:
+                    item[name] = all_hyps[name][i]
+                else:
+                    item[name] = old_map.get(i, {}).get(name, "") if merge else ""
+            examples.append(item)
+        protocol_out = dict(protocol)
+        protocol_out["models"] = [n for n in NAMES if n in merged_metrics]
+    else:
+        tag = f"{args.ckpt}_k{args.beam}_a{str(args.length_penalty).replace('.', 'p')}"
+        if args.no_bertscore:
+            tag += "_nobs"
+        out_metrics = os.path.join(C.RESULT_DIR, f"test_metrics_{tag}.json")
+        out_proto = os.path.join(C.RESULT_DIR, f"test_protocol_{tag}.json")
+        out_pred = os.path.join(C.RESULT_DIR, f"predictions_{tag}.json")
+        merged_metrics = all_metrics
+        protocol_out = protocol
+        examples = []
+        for i in range(6):
+            item = {"index": i, "source": src_refs[i], "reference": refs[i]}
+            for name in NAMES:
+                item[name] = all_hyps[name][i] if name in all_hyps else ""
+            examples.append(item)
+        print("[test] 当前协议非默认或与已有结果协议不一致，写入独立结果文件，不覆盖主结果 "
+              "(test_metrics.json / test_protocol.json / predictions.json)")
+
+    with open(out_metrics, "w", encoding="utf-8") as f:
+        json.dump(merged_metrics, f, ensure_ascii=False, indent=2)
+    with open(out_proto, "w", encoding="utf-8") as f:
+        json.dump(protocol_out, f, ensure_ascii=False, indent=2)
+    with open(out_pred, "w", encoding="utf-8") as f:
         json.dump(examples, f, ensure_ascii=False, indent=2)
-    print("[test] 结果已保存到 results/test_metrics.json、test_protocol.json 与 predictions.json")
+    print(f"[test] 结果已保存到 {out_metrics}、{out_proto} 与 {out_pred}")
 
 
 if __name__ == "__main__":

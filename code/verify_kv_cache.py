@@ -26,7 +26,7 @@ def decode_all(model, loader, beam_size, length_penalty, use_cache):
     for src, src_lens, _ in loader:
         src = src.to(C.DEVICE)
         src_lens = src_lens.to(C.DEVICE)
-        out = model.translate(src, src_lens, max_len=C.MAX_LEN,
+        out = model.translate(src, src_lens, max_len=C.DECODE_MAX_LEN,
                               beam_size=beam_size,
                               length_penalty=length_penalty,
                               use_cache=use_cache)
@@ -61,6 +61,14 @@ def main():
     model.eval()
     print(f"[kv] 模型权重: {label}; device={C.DEVICE}; #sentences={len(test_loader.dataset)}")
 
+    # 预热：先用首个 batch 跑一次两种路径，减少首次调用冷启动对计时的干扰
+    warm_src, warm_lens, _ = next(iter(test_loader))
+    warm_src, warm_lens = warm_src.to(C.DEVICE), warm_lens.to(C.DEVICE)
+    for use_cache in (False, True):
+        for beam in (1, 5):
+            model.translate(warm_src, warm_lens, max_len=C.DECODE_MAX_LEN,
+                            beam_size=beam, length_penalty=0.6, use_cache=use_cache)
+
     cases = {}
     configs = [("greedy", 1, 0.6), ("beam5", 5, 0.6)]
     for name, beam, alpha in configs:
@@ -88,7 +96,7 @@ def main():
         "device": str(C.DEVICE),
         "torch_version": torch.__version__,
         "torch_threads": torch.get_num_threads(),
-        "max_len": C.MAX_LEN,
+        "max_len": C.DECODE_MAX_LEN,
         "n_sentences": len(test_loader.dataset),
         "cases": cases,
     }

@@ -8,7 +8,6 @@
 import math
 import random
 
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -55,8 +54,9 @@ class DecoderGRU(nn.Module):
         self.rnn = nn.GRU(emb_dim, hid_dim, num_layers=n_layers, batch_first=True,
                           dropout=dropout if n_layers > 1 else 0.0)
         self.fc_out = nn.Linear(hid_dim, vocab_size)
-        # 权重共享：输出投影与词嵌入共享（emb_dim == hid_dim 时成立），减少参数量
-        self.fc_out.weight = self.embedding.weight
+        # 权重共享：仅在输出维度与词嵌入维度一致时共享，避免配置不等时形状不匹配
+        if hid_dim == emb_dim:
+            self.fc_out.weight = self.embedding.weight
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, input_token, hidden):
@@ -229,8 +229,11 @@ class AttentionDecoderGRU(nn.Module):
 #  3. 从零实现 Transformer Seq2Seq
 # ============================================================
 class PositionalEncoding(nn.Module):
-    def __init__(self, d_model, max_len=512, dropout=0.1):
+    def __init__(self, d_model, max_len=None, dropout=0.1):
         super().__init__()
+        if max_len is None:
+            # 至少覆盖配置的最大序列长度（源/目标截断长度 + 特殊符号），并保留 512 下限
+            max_len = max(512, C.MAX_LEN + 2)
         pe = torch.zeros(max_len, d_model)
         pos = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
         div = torch.exp(torch.arange(0, d_model, 2, dtype=torch.float) *
@@ -242,7 +245,12 @@ class PositionalEncoding(nn.Module):
 
     def forward(self, x, offset=0):
         # offset 用于 KV cache 增量解码：当前位置从 offset 开始取位置编码
-        return self.dropout(x + self.pe[:, offset:offset + x.size(1)])
+        end = offset + x.size(1)
+        if end > self.pe.size(1):
+            raise ValueError(
+                f"位置编码长度不足: 需要 {end}，当前 max_len={self.pe.size(1)}，"
+                "请增大 PositionalEncoding 的 max_len 或检查 config.MAX_LEN")
+        return self.dropout(x + self.pe[:, offset:end])
 
 
 class MultiHeadAttention(nn.Module):

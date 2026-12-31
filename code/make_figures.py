@@ -5,6 +5,7 @@ import os
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
 import numpy as np
 import torch
 
@@ -13,13 +14,13 @@ from data import prepare_data
 from models import Seq2SeqRNN
 from tokenizer import tokenize
 
-# CJK 字体
-for f in ["Microsoft YaHei", "SimHei"]:
-    try:
-        matplotlib.rcParams["font.sans-serif"] = [f]
+# CJK 字体：从系统已安装字体中挑选首个可用的中文字体
+_available_fonts = {f.name for f in font_manager.fontManager.ttflist}
+for _f in ["Microsoft YaHei", "SimHei", "Noto Sans CJK SC",
+           "WenQuanYi Micro Hei", "Arial Unicode MS"]:
+    if _f in _available_fonts:
+        matplotlib.rcParams["font.sans-serif"] = [_f, "DejaVu Sans"]
         break
-    except Exception:
-        pass
 matplotlib.rcParams["axes.unicode_minus"] = False
 
 OUT = C.FIGURE_DIR
@@ -90,17 +91,25 @@ def fig_attention_heatmap():
     """RNN+Attention 在一个样本上的编码器-解码器注意力热力图。"""
     _, _, test_loader, src_vocab, tgt_vocab = prepare_data()
     model = Seq2SeqRNN(len(src_vocab), len(tgt_vocab), attention=True).to(C.DEVICE)
-    ckpt = os.path.join(C.CKPT_DIR, "attn_best.pt")
-    if not os.path.exists(ckpt):
-        ckpt = os.path.join(C.CKPT_DIR, "attn_last.pt")
-    model.load_state_dict(torch.load(ckpt, map_location=C.DEVICE))
+    # 与统一评估协议一致：使用 avg(best,last) 权重
+    best_path = os.path.join(C.CKPT_DIR, "attn_best.pt")
+    last_path = os.path.join(C.CKPT_DIR, "attn_last.pt")
+    if os.path.exists(best_path) and os.path.exists(last_path):
+        from train import average_state_dicts
+        best = torch.load(best_path, map_location=C.DEVICE)
+        last = torch.load(last_path, map_location=C.DEVICE)
+        state = average_state_dicts([best, last])
+    else:
+        ckpt = best_path if os.path.exists(best_path) else last_path
+        state = torch.load(ckpt, map_location=C.DEVICE)
+    model.load_state_dict(state)
     model.eval()
 
-    # 取第 2 个测试样本
+    # 取第 3 个测试样本（索引 2，与报告图 3 的说明对应），与训练预处理一致截断到 MAX_LEN
     from datasets import load_dataset
     raw = load_dataset(C.DATASET_NAME)
-    src_tokens = tokenize(raw["test"][2]["en"])
-    ref_tokens = tokenize(raw["test"][2]["de"])
+    src_tokens = tokenize(raw["test"][2]["en"])[:C.MAX_LEN]
+    ref_tokens = tokenize(raw["test"][2]["de"])[:C.MAX_LEN]
 
     # 手动贪心解码并收集注意力权重
     src_ids = [src_vocab.encode(src_tokens)]
@@ -122,13 +131,14 @@ def fig_attention_heatmap():
     gen_tokens = [t for t in tgt_vocab.decode(out_tokens)]
     matrix = np.stack(weights_list[:len(gen_tokens)])   # [T, Ls]
 
-    plt.figure(figsize=(10, max(4, len(gen_tokens) * 0.45)))
+    fig_h = max(2.8, len(gen_tokens) * 0.42)
+    plt.figure(figsize=(6.4, fig_h))
     plt.imshow(matrix, cmap="Blues", aspect="auto")
-    plt.xticks(range(len(src_tokens)), src_tokens, rotation=45, ha="right", fontsize=9)
-    plt.yticks(range(len(gen_tokens)), gen_tokens, fontsize=9)
-    plt.xlabel("源端 (English)"); plt.ylabel("生成的目标端 (Deutsch)")
-    plt.title("RNN+Attention 注意力热力图（样本）")
-    plt.colorbar(fraction=0.02, pad=0.02)
+    plt.xticks(range(len(src_tokens)), src_tokens, rotation=45, ha="right", fontsize=8)
+    plt.yticks(range(len(gen_tokens)), gen_tokens, fontsize=8)
+    plt.xlabel("源端 (English)", fontsize=9); plt.ylabel("生成的目标端 (Deutsch)", fontsize=9)
+    plt.title("RNN+Attention 注意力热力图（样本）", fontsize=10)
+    plt.colorbar(fraction=0.03, pad=0.02)
     plt.tight_layout()
     plt.savefig(os.path.join(OUT, "attention_heatmap.png"), dpi=150); plt.close()
 
@@ -150,7 +160,7 @@ def fig_kv_speedup():
             labels.append(label); unc.append(c["uncached_sec"])
             cac.append(c["cached_sec"]); sp.append(c["speedup"])
     x = np.arange(len(labels)); w = 0.35
-    plt.figure(figsize=(6.6, 4.0))
+    plt.figure(figsize=(6.8, 2.6))
     plt.bar(x - w / 2, unc, w, label="未缓存（每步重算前缀）", color="#94a3b8")
     plt.bar(x + w / 2, cac, w, label="KV cache 增量解码", color="#f59e0b")
     for i in range(len(x)):
@@ -210,7 +220,7 @@ def fig_training_overview():
         ax.plot(ep, [r["val_loss"] for r in log], "-", color=COLORS[name],
                 label=f"{LABELS[name]} 验证")
     ax.set_xlabel("Epoch"); ax.set_ylabel("Loss"); ax.set_title("训练 / 验证损失")
-    ax.grid(alpha=0.3); ax.legend(fontsize=6.2)
+    ax.grid(alpha=0.3); ax.legend(fontsize=8, ncol=1)
     ax = axes[1]
     for name in ("rnn", "attn", "transformer"):
         log = load(name)

@@ -22,11 +22,18 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # ---------------- 随机种子（保证可复现） ----------------
 SEED = 42
-random.seed(SEED)
-np.random.seed(SEED)
-torch.manual_seed(SEED)
-if torch.cuda.is_available():
-    torch.cuda.manual_seed_all(SEED)
+
+
+def set_seed(seed=SEED):
+    """重置所有随机数生成器；按模型训练前调用可保证单独/批量训练随机性等价。"""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+set_seed()
 torch.backends.cudnn.deterministic = True
 
 # ---------------- 数据 / 词表 ----------------
@@ -35,6 +42,7 @@ SRC_LANG = "en"
 TGT_LANG = "de"
 MIN_FREQ = 2          # 词表最低词频
 MAX_LEN = 48          # 序列最大长度（截断），Multi30k 句子较短
+DECODE_MAX_LEN = MAX_LEN + 1  # 训练目标为 <sos> + 最多 MAX_LEN 词 + <eos>，解码最多预测 MAX_LEN+1 个 token
 PAD_IDX = 0
 UNK_IDX = 1
 SOS_IDX = 2
@@ -52,7 +60,6 @@ DROPOUT = 0.2
 VALID_EVERY = 2       # 每 N 个 epoch 做一次验证集 BLEU（自回归解码较耗时）
 NUM_BEAMS = 5              # beam search 宽度（1 表示贪心解码）
 BEAM_LENGTH_PENALTY = 0.6  # GNMT 长度惩罚 alpha，避免偏向过短译文
-SWA_LAST_N = 3             # checkpoint 平均：训练结束时取最后 N 个 epoch 权重平均
 LABEL_SMOOTHING = 0.1 # 标签平滑，改善生成质量
 TF_DECAY = 0.04       # scheduled sampling：每 epoch 教师强制比例衰减量
 TF_MIN = 0.5          # 教师强制比例下限

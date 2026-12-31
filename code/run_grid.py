@@ -56,10 +56,16 @@ def main():
                 proto = json.load(f)
             with open(os.path.join(C.RESULT_DIR, "test_metrics.json"), encoding="utf-8") as f:
                 tm = json.load(f)
+            proto_models = proto.get("models") or []
+            t_m = tm.get("transformer", {})
             if (proto.get("checkpoint_policy") == args.ckpt and proto.get("beam") == 5
                     and abs(proto.get("length_penalty", -1) - 0.6) < 1e-9
-                    and proto.get("bertscore") and tm.get("transformer", {}).get("bertscore_f1") is not None):
-                cached_default_bs = tm["transformer"]["bertscore_f1"]
+                    and proto.get("bertscore")
+                    and proto.get("n_samples") == n
+                    and "transformer" in proto_models
+                    and t_m.get("bertscore_f1") is not None
+                    and t_m.get("n_samples") == n):
+                cached_default_bs = t_m["bertscore_f1"]
         except Exception:
             cached_default_bs = None
 
@@ -69,7 +75,7 @@ def main():
             "split": "test",
             "n_samples": n,
             "checkpoint_policy": args.ckpt,
-            "max_len": C.MAX_LEN,
+            "max_len": C.DECODE_MAX_LEN,
             "bertscore_backbone": "microsoft/deberta-large-mnli",
             "bertscore_scope": args.bertscore,
             "beam_values": args.beams,
@@ -103,22 +109,23 @@ def main():
     for K in args.beams:
         alphas = [0.0] if K == 1 else args.alphas
         for alpha in alphas:
-            t0 = time.perf_counter()
-            hyps = decode_dataset(model, test_loader, tgt_vocab, beam_size=K,
-                                  length_penalty=alpha)
-            dt = time.perf_counter() - t0
             if K == 1 and transformer_greedy_hyps is not None:
+                # K=1 即贪心，直接复用已解码结果与耗时，避免重复解码
                 hyps_for_metrics = transformer_greedy_hyps
+                dt = result["greedy"]["transformer"]["decode_sec"]
             else:
-                hyps_for_metrics = hyps
+                t0 = time.perf_counter()
+                hyps_for_metrics = decode_dataset(model, test_loader, tgt_vocab,
+                                                  beam_size=K, length_penalty=alpha)
+                dt = time.perf_counter() - t0
             m = _metrics(hyps_for_metrics, refs, with_bertscore=False)
             m["beam"] = K
             m["alpha"] = alpha
-            m["decode_sec"] = round(dt, 2)
+            m["decode_sec"] = round(float(dt), 2)
             rows.append(m)
             grid_hyps[(K, alpha)] = hyps_for_metrics
             print(f"[grid] K={K} alpha={alpha:.1f}: bleu4={m['bleu4']:.2f}, "
-                  f"rouge_l={m['rouge_l']:.2f}, {dt:.1f}s")
+                  f"rouge_l={m['rouge_l']:.2f}, {m['decode_sec']:.1f}s")
 
     # 选出 BLEU-4 / ROUGE-L 最优配置
     best_bleu = max(rows, key=lambda r: (r["bleu4"], r["rouge_l"]))

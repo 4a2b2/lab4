@@ -5,7 +5,7 @@
   "device": "cpu",
   "torch_version": "2.15.0+cpu",
   "torch_threads": 12,
-  "max_len": 48,
+  "max_len": 49,
   "n_sentences": 1000,
   "cases": {
     "greedy": {
@@ -14,9 +14,9 @@
       "n_sentences": 1000,
       "mismatched_sentences": 0,
       "identical": true,
-      "uncached_sec": 27.226,
-      "cached_sec": 9.792,
-      "speedup": 2.781
+      "uncached_sec": 23.546,
+      "cached_sec": 9.667,
+      "speedup": 2.436
     },
     "beam5": {
       "beam": 5,
@@ -24,9 +24,9 @@
       "n_sentences": 1000,
       "mismatched_sentences": 0,
       "identical": true,
-      "uncached_sec": 56.334,
-      "cached_sec": 24.036,
-      "speedup": 2.344
+      "uncached_sec": 64.614,
+      "cached_sec": 27.365,
+      "speedup": 2.361
     }
   }
 }

@@ -10,7 +10,7 @@
 
 ```
 .
-├── code/                      # 源代码（提交时包含）
+├── code/                      # 源代码
 │   ├── config.py              # 超参数、路径、随机种子
 │   ├── tokenizer.py           # 轻量正则分词器 + 词表
 │   ├── data.py                # 数据下载/预处理/词表/DataLoader
@@ -23,7 +23,7 @@
 │   ├── run_grid.py            # 三模型贪心基线 + Transformer beam/α 解码网格
 │   ├── make_figures.py        # 基础图表 + 训练总览/KV cache/解码网格图
 │   ├── build_report.py        # 按模板重建 report.docx
-│   └── results/               # 小型结果 JSON（随仓库提交，便于核对；日志不提交）
+│   └── results/               # 小型结果 JSON（随仓库维护，便于核对；日志不提交）
 ├── figures/                   # 生成的图表（report 引用）
 ├── report.pdf                 # 实验报告（按模板，8 页）
 ├── report.docx                # 实验报告可编辑源文件
@@ -76,9 +76,8 @@ python run_grid.py --bertscore selected
 # 5. 生成图表（含训练总览、KV cache 加速图、beam 网格图）
 python make_figures.py
 
-# 6. 按模板重建报告 docx（用 Word 打开后另存为 report.pdf）
-#    需先将课程模板 report.docx 放在项目根目录；脚本会以它作为样式载体并原地覆盖，
-#    因此提交包中只保留最终 report.pdf（第 6 步仅适用于保留了该 docx 的工作目录）
+# 6. 按模板重建报告 docx（需项目根目录存在 report.docx 作为样式载体，脚本会原地覆盖；
+#    运行后用 Word 重新导出 report.pdf）
 python build_report.py
 ```
 
@@ -132,15 +131,3 @@ python build_report.py
 - BERTScore 首次运行会下载 `microsoft/deberta-large-mnli` 权重（约 1.5GB），请确保网络可用（或配置上述镜像）。
 - 报告 PDF 请保持与 `report.docx` 同步；重建报告后需用 Word 重新导出 `report.pdf`（模板版式，8 页，不超过 8 页上限）。
 
-## 提交包
-
-提交压缩包命名为 `学号_姓名_Seq2Seq.zip`（本实验：`10242140474_乔奕博_Seq2Seq.zip`），解压后包含：
-
-```
-code/                # 源代码与 results 下的小型结果 JSON
-report.pdf           # 实验报告（按模板，8 页）
-README.md            # 运行说明
-requirements.txt
-```
-
-压缩包不包含模型权重（`code/checkpoints/`）、数据集缓存（`code/results/data_cache.pkl`）、运行时日志（`*.log`）、图表中间文件与模板 docx；复现时先运行 `pip install -r requirements.txt`，再按“复现步骤”依次训练与评估即可。

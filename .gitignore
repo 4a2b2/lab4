@@ -14,3 +14,6 @@ code/results/data_cache.pkl
 .screenshots/
 .DS_Store
 Thumbs.db
+
+# 提交用压缩包（仅本地保留，不上传 GitHub）
+*.zip

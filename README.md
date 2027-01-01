@@ -22,11 +22,11 @@
 │   ├── verify_kv_cache.py     # KV cache 正确性与解码加速验证（全测试集逐句比对）
 │   ├── run_grid.py            # 三模型贪心基线 + Transformer beam/α 解码网格
 │   ├── make_figures.py        # 基础图表 + 训练总览/KV cache/解码网格图
-│   ├── build_report.py        # 按模板重建 实验报告_新版.docx
+│   ├── build_report.py        # 按模板重建 report.docx
 │   └── results/               # 小型结果 JSON（随仓库提交，便于核对；日志不提交）
 ├── figures/                   # 生成的图表（report 引用）
 ├── report.pdf                 # 实验报告（按模板，8 页）
-├── 实验报告_新版.docx          # 实验报告可编辑源文件
+├── report.docx                # 实验报告可编辑源文件
 ├── requirements.txt
 └── README.md
 ```
@@ -77,7 +77,7 @@ python run_grid.py --bertscore selected
 python make_figures.py
 
 # 6. 按模板重建报告 docx（用 Word 打开后另存为 report.pdf）
-#    需先将课程模板 实验报告_新版.docx 放在项目根目录；脚本会以它作为样式载体并原地覆盖，
+#    需先将课程模板 report.docx 放在项目根目录；脚本会以它作为样式载体并原地覆盖，
 #    因此提交包中只保留最终 report.pdf（第 6 步仅适用于保留了该 docx 的工作目录）
 python build_report.py
 ```
@@ -130,7 +130,7 @@ python build_report.py
 - 词表与预处理数据缓存在 `code/results/data_cache.pkl`，二次运行无需重新下载；缓存内记录数据集/分词配置指纹，修改 `MIN_FREQ`、`MAX_LEN` 等配置后会自动重建。
 - `test_all.py` 在非默认协议（非 `avg`、非 K=5/α=0.6 或跳过 BERTScore）下将结果写入带协议后缀的独立文件，不覆盖报告依据；默认协议下若已有结果协议一致，部分模型重评结果会合并进主结果 `test_metrics.json` 等，否则仅全量评估三模型时覆盖主结果。
 - BERTScore 首次运行会下载 `microsoft/deberta-large-mnli` 权重（约 1.5GB），请确保网络可用（或配置上述镜像）。
-- 报告 PDF 请保持与 `实验报告_新版.docx` 同步；重建报告后需用 Word 重新导出 `report.pdf`（模板版式，8 页，不超过 8 页上限）。
+- 报告 PDF 请保持与 `report.docx` 同步；重建报告后需用 Word 重新导出 `report.pdf`（模板版式，8 页，不超过 8 页上限）。
 
 ## 提交包
 

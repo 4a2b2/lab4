@@ -1,6 +1,6 @@
-"""按实验报告模板重建 实验报告_新版.docx（保持模板不变，控制在 8 页以内）。
+"""按实验报告模板重建 report.docx（保持模板不变，控制在 8 页以内）。
 
-以现有 实验报告_新版.docx 为模板载体（保留模板的页面设置、页眉页脚、
+以现有 report.docx 为模板载体（保留模板的页面设置、页眉页脚、
 样式、公式段落、编号与个人信息表），清空正文后按真实实验产物重新组织内容：
 - results/test_metrics.json             统一协议测试集指标（avg checkpoint + beam 5/0.6）
 - results/decoding_grid.json            贪心基线与 Transformer beam/alpha 网格
@@ -8,7 +8,7 @@
 - results/*_meta.json / *_log.json      训练规模与曲线
 - results/predictions.json              输出示例
 
-运行：python code/build_report.py（需工作目录中存在 实验报告_新版.docx 作为模板载体，脚本会原地覆盖）
+运行：python code/build_report.py（需工作目录中存在 report.docx 作为模板载体，脚本会原地覆盖）
 导出 PDF：用 Word 打开生成的 docx 另存为 report.pdf。
 """
 import copy
@@ -23,7 +23,7 @@ from docx.shared import Cm, Pt
 from docx.table import Table
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-DOCX = os.path.join(ROOT, "实验报告_新版.docx")
+DOCX = os.path.join(ROOT, "report.docx")
 FIG = os.path.join(ROOT, "figures")
 RES = os.path.join(ROOT, "code", "results")
 
@@ -205,6 +205,10 @@ for i, row in enumerate(info.rows):
         else:
             p.add_run(val)
 place(info_tbl)
+repo = para("GitHub 仓库：https://github.com/4a2b2b/lab4", style="Body Text",
+            align=WD_ALIGN_PARAGRAPH.CENTER, size=10.5)
+repo.paragraph_format.first_line_indent = Cm(0)
+repo.paragraph_format.space_before = Pt(4)
 
 # ---------- 4. 实验目的 ----------
 para("实验目的", style="Heading 1")
@@ -368,8 +372,9 @@ para("图 2 给出了每个 epoch 的平均梯度范数（截断前）：RNN 从
      "裁剪与学习率调度共同保证了训练稳定；Transformer 收敛更慢但最终验证损失最低，与其较弱归纳偏置"
      "和需要更长预热的特点一致。", style="Body Text")
 figure("attention_heatmap.png", 8.4, "图 3　RNN+Attention 注意力对齐热力图（样本）")
-para("图 3 中生成德语名词（如 kleidung 对齐 uniform、stock 对齐 stick）时注意力集中在对应英文词上，"
-     "说明加性注意力学到了跨语言对齐；功能词注意力较分散，与英德语序差异有关。", style="Body Text")
+para("图 3 中生成德语词（如 stock 对齐 stick、mädchen 对齐 girl、in 对齐 karate）时注意力集中在"
+     "对应英文词上，说明加性注意力学到了跨语言对齐；功能词注意力较分散，与英德语序差异有关。",
+     style="Body Text")
 caption("表 4　测试集输出示例对比（统一协议 Beam K=5, α=0.6）")
 ex1, ex2 = preds[0], preds[1]
 rows = [
